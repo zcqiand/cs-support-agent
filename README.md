@@ -1,5 +1,7 @@
 # cs-support-agent — 云杉科技智能客服（知之为知之）
 
+简体中文 | [繁體中文](README.zh-TW.md) | [English](README.en.md) | [日本語](README.ja.md)
+
 《图解AI Agent》第 12 章收官项目的实现仓：**Agentic RAG 客服**。
 突出点只有一个——**回答自我校验**：查得到就引原文答，查不到绝不编，转人工兜底。
 

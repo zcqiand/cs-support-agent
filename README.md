@@ -1,110 +1,109 @@
-# cs-support-agent — 云杉科技智能客服（知之为知之）
+# cs-support-agent — SpruceTech Smart Customer Support (Know What You Know)
 
-简体中文 | [繁體中文](README.zh-TW.md) | [English](README.en.md) | [日本語](README.ja.md)
+English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
 
-《图解AI Agent》第 12 章收官项目的实现仓：**Agentic RAG 客服**。
-突出点只有一个——**回答自我校验**：查得到就引原文答，查不到绝不编，转人工兜底。
+Implementation repo for the capstone project of *AI Agents, Illustrated*, Chapter 12: **Agentic RAG customer support**.
+It has exactly one highlight — **self-verification of answers**: when the knowledge base has the material, answer with citations to the source; when it does not, never fabricate — fall back to a human handoff.
 
 ```
-用户提问 → 意图识别（classify_intent 工具，前台分诊）
-  ├─ kb       → 本地检索 TopK 片段 → 片段注入 → 带引用作答（[n]）
-  │             → 逐句自我校验（引用存在性 + 片段重叠）
-  │             ├─ 过  → citations 事件 + 依据面板
-  │             ├─ 败  → 反馈原因重答一次（C038 闭环）→ 再败 → 转人工
-  │             └─ 检索空 → 如实说「知识库没有」（不编、不自动转）
-  ├─ ticket   → create_ticket 开单留痕 → 人工跟进
-  ├─ handoff  → 直接转人工（会话结束，不再自动回）
-  ├─ chitchat → 简短寒暄（不查库）
-  └─ unknown  → 澄清一次 → 再不明 → 转人工
+User question → intent classification (classify_intent tool, front-desk triage)
+  ├─ kb       → local retrieval of TopK chunks → chunk injection → answer with citations ([n])
+  │             → sentence-by-sentence self-verification (citation existence + chunk overlap)
+  │             ├─ pass → citations event + evidence panel
+  │             ├─ fail → answer again once with the failure reason fed back (C038 loop) → fail again → hand off to human
+  │             └─ empty retrieval → honestly say "the knowledge base has nothing" (no fabrication, no automatic handoff)
+  ├─ ticket   → create_ticket opens a ticket with an audit trail → human follow-up
+  ├─ handoff  → direct handoff to human (session ends; no automatic reply afterwards)
+  ├─ chitchat → brief small talk (no KB lookup)
+  └─ unknown  → clarify once → still unclear → hand off to human
 ```
 
-书中 ChromaDB 叙事改为**本地词频向量检索**（纯 stdlib，CJK bigram + 余弦，无网可跑，同等能力教学口径）；
-编排自 v2 起用 **LangGraph StateGraph**（书 ch12 框架对齐：五路由、校验重答条件边、转人工收口全部入图）。
+The book's ChromaDB narrative is replaced with **local term-frequency vector retrieval** (pure stdlib, CJK bigrams + cosine, runs with no network; same capability, teaching-oriented framing).
+Since v2 the orchestration uses a **LangGraph StateGraph** (aligned with the book's ch12 framework: the five routes, the verify-and-re-answer conditional edge, and the human-handoff wrap-up all live inside the graph).
 
-## 快速开始
+## Quick Start
 
 ```bash
-# 后端（无 Key、无网全绿）
+# Backend (no key, no network, all green)
 pip install -e ".[dev]"
-pytest -q                                    # 110 项测试
+pytest -q                                    # 110 tests
 
-# 离线演示（LLM_MODE=mock，分流标记词驱动，无需任何 Key）
+# Offline demo (LLM_MODE=mock, driven by routing marker words, no keys at all)
 python -m cs_support_agent                   # 127.0.0.1:8803
 
-# 前端
+# Frontend
 cd frontend
 npm install --registry=https://registry.npmmirror.com
-npm run dev                                  # 127.0.0.1:5803（/api 代理 → 8803）
+npm run dev                                  # 127.0.0.1:5803 (/api proxied → 8803)
 
-# live 模式：复制 .env.example 为 .env，填 OpenAI 兼容三件套（LLM_MODE=live）
+# live mode: copy .env.example to .env and fill in the OpenAI-compatible trio (LLM_MODE=live)
 ```
 
-mock 模式演示话术：`商品怎么退货？`（引用作答）· `年终奖什么时候发？`（检索无结果）
-· `我们部门的打印机坏了，帮我登记报修工单`（开单）· `嗯嗯就那个事儿`×2（澄清→转人工）· `转人工`。
+Demo utterances in mock mode: `How do I return a product?` (answer with citations) · `When is the year-end bonus paid out?` (no retrieval results)
+· `Our department's printer is broken; please file a repair ticket for me` (opens a ticket) · `yeah, that thing`×2 (clarify → handoff) · `transfer to a human`.
 
-## 三分支兜底（书第 12 章护栏，全部真实实现 + live 冒烟实测）
+## Three-Branch Fallback (the book's Chapter 12 guardrails; all genuinely implemented + live smoke-tested)
 
-| 分支 | 触发 | 行为 | live 实测（MiniMax-M3） |
+| Branch | Trigger | Behavior | Live result (MiniMax-M3) |
 |---|---|---|---|
-| 检索无结果 | 检索最高分 < 0.12 | 固定文案如实说 + 询问转人工，不调 LLM 不编造 | 「年终奖」→ 如实告知无资料 ✓ |
-| 意图不明 | unknown 澄清一次仍不明 | 固定文案 + 自动转人工 | 澄清→再问→ended ✓ |
-| 校验不过 | 句无引用 / 越界引用 / 片段重叠 < 0.3 | 反馈原因重答一次 → 再败转人工；答案绝不带病上线 | 真模型同义改写被拦 → 喂回重答 ✓ |
-| 意图=转人工 | classify_intent = handoff | 不再起生成轮，直接收尾 | 转人工后消息被拦截 ✓ |
+| No retrieval results | Top retrieval score < 0.12 | Fixed honest wording + asks about human handoff; no LLM call, no fabrication | "year-end bonus" → honestly told no material available ✓ |
+| Unclear intent | unknown, still unclear after one clarification | Fixed wording + automatic human handoff | clarify → re-ask → ended ✓ |
+| Verification fails | sentence without citation / citation out of range / chunk overlap < 0.3 | Answer again once with the reason fed back → fail again → human handoff; an answer never ships with defects | real model's paraphrase blocked → fed back for re-answer ✓ |
+| Intent = handoff | classify_intent = handoff | No generation round started; wraps up directly | messages after handoff are intercepted ✓ |
 
-**引用铁纪律**：答案的 [n] 必须指向本次检索返回的片段；每个实质句与所引片段的
-bigram 词重叠 ≥ 0.3。宁可答「不知道，转人工」，不许编。live 实测答案样例：
+**Iron rule on citations**: every [n] in an answer must point to a chunk returned by the current retrieval; every substantive sentence must have
+bigram overlap ≥ 0.3 with the cited chunk. Answering "I don't know — transferring to a human" is preferred over fabricating. Sample live-tested answer:
 
-> 商品签收后 7 天内可申请退货 [1]，且商品需保持原包装且配件齐全 [1]。
-> 关于运费，非质量问题退货的运费由买家承担 [1]。
+> A product can be returned within 7 days of receipt [1], and must be kept in its original packaging with all accessories included [1].
+> As for shipping fees, the buyer bears the return shipping cost for non-quality issues [1].
 
-## 结构
+## Structure
 
 ```text
 src/cs_support_agent/
-├── config.py        # env 装配，fail-fast（LLM_MODE 必填，live 三件套缺一拒启）
-├── llm.py           # LLMClient 协议 + LiveLLM（<think> 剥离 / wire 回传）+ FakeLLM 测试件
-├── mock_llm.py      # MockLLM 离线演示件（分流标记词）
-├── store.py         # SQLite thin DAO（sessions/messages/kb_articles/tickets）
-├── kb.py            # ★ 检索器：CJK bigram 词频向量 + 余弦 TopK + 命中阈值
-├── kb_seed.py       # 16 条虚构 FAQ（售后/账号/报销/通用；刻意不覆盖薪酬=无结果演示位）
-├── verify.py        # ★ 引用校验器：句级引用存在性 + 片段重叠；失败拒绝
+├── config.py        # env assembly, fail-fast (LLM_MODE required; live refuses to start missing any of the trio)
+├── llm.py           # LLMClient protocol + LiveLLM (<think> stripping / wire passthrough) + FakeLLM test double
+├── mock_llm.py      # MockLLM offline demo double (routing marker words)
+├── store.py         # SQLite thin DAO (sessions/messages/kb_articles/tickets)
+├── kb.py            # ★ Retriever: CJK bigram term-frequency vectors + cosine TopK + hit threshold
+├── kb_seed.py       # 16 fictional FAQ entries (after-sales / account / reimbursement / general; salary deliberately not covered = the no-results demo slot)
+├── verify.py        # ★ Citation verifier: sentence-level citation existence + chunk overlap; rejects on failure
 ├── agent/
-│   ├── prompts.py   # 人设「杉杉」+ 引用纪律 + 片段注入 + 固定兜底文案
+│   ├── prompts.py   # persona "Shanshan" + citation discipline + chunk injection + fixed fallback wording
 │   ├── tools.py     # classify_intent / answer_with_citations / create_ticket / handoff_to_human
-│   ├── graph.py     # ★ 客服流程图：五路由+校验重答条件边+转人工入图（12 节点 StateGraph）
-│   └── support.py   # 客服 Agent 接线层（SSE 队列旁路，图跑 daemon 线程）
-└── api/routes.py    # REST + SSE（M05 前端唯一消费面）
-frontend/            # React 18 + TS：对话页（引用面板）/ 知识库页 / 工单页
+│   ├── graph.py     # ★ customer support flow graph: five routes + verify-and-re-answer conditional edge + human handoff in-graph (12-node StateGraph)
+│   └── support.py   # wiring layer of the support Agent (SSE queue bypass; the graph runs on a daemon thread)
+└── api/routes.py    # REST + SSE (the only consumption surface of the M05 frontend)
+frontend/            # React 18 + TS: chat page (citation panel) / knowledge base page / tickets page
 ```
 
-## 护栏清单
+## Guardrail Checklist
 
-- 转人工后会话 `handed_off`，后续消息走 error 事件拦截，不再自动回复；
-- 会话轮次上限 20（触顶不调 LLM 直接转人工收尾）；单轮工具循环 ≤4；
-- 检索/LLM 异常一律转 `error` 事件，会话不崩；
-- KB 轮答案流式缓冲，校验通过才发出（思维链 reasoning 可直发，答案不行）；
-- 知识库 16 条全部虚构（云杉科技/政策数字/400 号码），文件头注明示意。
+- After a handoff the session is `handed_off`; subsequent messages are intercepted via an error event and never auto-replied;
+- Session turn cap is 20 (at the cap, no LLM call — wrap up with a direct human handoff); tool loop per turn ≤ 4;
+- Retrieval/LLM exceptions are always converted into an `error` event; the session never crashes;
+- Answers on KB turns are stream-buffered and released only after verification passes (chain-of-thought reasoning may stream directly; answers may not);
+- All 16 KB entries are fictional (SpruceTech / policy figures / 400 number), noted as illustrative in the file header.
 
-## 验收
+## Acceptance
 
 ```bash
-pytest -q                        # 110 passed，无 Key 无网
-python -m cs_support_agent       # mock 离线可演示（8803）
-cd frontend && npm run build     # tsc + vite 构建通过
+pytest -q                        # 110 passed, no key, no network
+python -m cs_support_agent       # offline demo in mock mode (8803)
+cd frontend && npm run build     # tsc + vite build passes
 ```
 
-功能全景见 [docs/functions/function-tree.md](docs/functions/function-tree.md)（6 模块全部已上线）。
+For the full feature map see [docs/functions/function-tree.md](docs/functions/function-tree.md) (all 6 modules are live).
 
-## 配套书籍及章节映射
+## Companion Book and Chapter Mapping
 
-> 同一案例仓后续接入其他书籍时，在此节下新增书籍小节。
+> When the same case repo is later bound to other books, add a new book subsection under this section.
 
-### 书一《图解AI Agent：从零开始开发多场景应用》（卷四）
+### Book 1: *AI Agents, Illustrated: Building Multi-Scenario Applications from Scratch* (Volume 4)
 
-- 书稿定位：xr-know-015，第 12 章正文代码块挂本仓 `source=` 锚点
-- 配套版本：`v2.0.0-20261006`（registry 冻结 tag，代码以此为准）
+- Manuscript: xr-know-015; the Chapter 12 body code blocks anchor to this repo via `source=` anchors
+- Companion version: `v2.0.0-20261006` (registry-frozen tag; the code is pinned to it)
 
-| 章 | 章题 | 对应源文件 |
+| Chapter | Chapter Title | Source Files |
 | :--- | :--- | :--- |
-| 12 | 智能客服 | `frontend/src/api.ts` + `frontend/src/pages/Chat.tsx` + `frontend/src/pages/Knowledge.tsx` + `frontend/src/pages/Tickets.tsx` + `src/cs_support_agent/agent/graph.py` + `src/cs_support_agent/agent/prompts.py` + `src/cs_support_agent/agent/support.py` + `src/cs_support_agent/agent/tools.py` + `src/cs_support_agent/api/routes.py` + `src/cs_support_agent/config.py` + `src/cs_support_agent/kb.py` + `src/cs_support_agent/kb_seed.py` + `src/cs_support_agent/llm.py` + `src/cs_support_agent/main.py` + `src/cs_support_agent/mock_llm.py` + `src/cs_support_agent/store.py` + `src/cs_support_agent/verify.py` |
-
+| 12 | Intelligent customer support | `frontend/src/api.ts` + `frontend/src/pages/Chat.tsx` + `frontend/src/pages/Knowledge.tsx` + `frontend/src/pages/Tickets.tsx` + `src/cs_support_agent/agent/graph.py` + `src/cs_support_agent/agent/prompts.py` + `src/cs_support_agent/agent/support.py` + `src/cs_support_agent/agent/tools.py` + `src/cs_support_agent/api/routes.py` + `src/cs_support_agent/config.py` + `src/cs_support_agent/kb.py` + `src/cs_support_agent/kb_seed.py` + `src/cs_support_agent/llm.py` + `src/cs_support_agent/main.py` + `src/cs_support_agent/mock_llm.py` + `src/cs_support_agent/store.py` + `src/cs_support_agent/verify.py` |
